@@ -387,6 +387,36 @@ function fakeContext(
   }
 }
 
+/** Assert the optional `tailnetAccess` service's frozen, JSON-safe contract. */
+function assertTailnetAccess(
+  provided: Map<string, unknown>,
+  expected: { enabled: boolean, mode: 'tailscale' | 'portable' | 'none', authorities: string[] },
+) {
+  const access = provided.get('tailnetAccess') as {
+    version: number
+    enabled: boolean
+    mode: string
+    authorities: string[]
+  } | undefined
+  assert(access !== undefined && access !== null && typeof access === 'object', 'the optional tailnetAccess service is provided')
+  assert.strictEqual(access.version, 1, 'tailnetAccess.version is 1')
+  assert.strictEqual(access.enabled, expected.enabled, 'tailnetAccess.enabled matches the serving mode')
+  assert.strictEqual(access.mode, expected.mode, 'tailnetAccess.mode names the serving mode')
+  assert.deepStrictEqual([...access.authorities], expected.authorities, 'tailnetAccess.authorities lists the fence authorities')
+  assert(Object.isFrozen(access), 'tailnetAccess is frozen so sibling plugins cannot mutate shared state')
+  assert(Object.isFrozen(access.authorities), 'tailnetAccess.authorities is frozen')
+  assert.throws(() => { access.enabled = false }, TypeError, 'sibling plugins cannot mutate tailnetAccess')
+  assert.throws(() => { access.authorities.push('unexpected') }, TypeError, 'sibling plugins cannot mutate tailnetAccess.authorities')
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(access)), {
+    version: 1,
+    enabled: expected.enabled,
+    mode: expected.mode,
+    authorities: expected.authorities,
+  }, 'tailnetAccess is plain JSON-safe data')
+  assert.deepStrictEqual(Object.keys(access).sort(), ['authorities', 'enabled', 'mode', 'version'], 'tailnetAccess carries no extra fields')
+  return access
+}
+
 /** Start a loopback echo server so the forwarder can be exercised end to end. */
 async function echoServer() {
   const sockets = new Set<import('node:net').Socket>()
@@ -461,6 +491,7 @@ try {
 const tailnet = fakeContext(['100.64.0.7'])
 plugin.apply(tailnet.ctx as never)
 assert.deepStrictEqual(tailnet.provided.get('remoteBind'), { authorities: ['100.64.0.7'] }, 'the fence learns the forwarded authority')
+assertTailnetAccess(tailnet.provided, { enabled: true, mode: 'tailscale', authorities: ['100.64.0.7'] })
 assert.deepStrictEqual(fenceCalls.slice(-2), [
   { authorities: ['100.64.0.7'], port: 3080 },
   { authorities: ['100.64.0.7'], port: 8443 },
@@ -477,6 +508,7 @@ const noRows: unknown[] = []
 offline.emitIndex(noRows)
 assert.deepStrictEqual(noRows, [], 'without a tailnet address nothing is injected')
 assert.deepStrictEqual(offline.provided.get('remoteBind'), { authorities: [] }, 'an empty authority list keeps the fence closed')
+assertTailnetAccess(offline.provided, { enabled: false, mode: 'none', authorities: [] })
 
 // Tailnet ranges only: 100.64.0.0/10 and fd7a:115c:a1e0::/48.
 for (const ok of ['100.64.0.1', '100.91.152.18', '100.127.255.254', '::ffff:100.100.1.2', 'fd7a:115c:a1e0::ae01:bfd5', 'FD7A:115C:A1E0:ab12::1']) {
@@ -572,6 +604,7 @@ try {
   plugin.internals.tailscaleFqdn = realTailscaleFqdn
 }
 assert.deepStrictEqual(withFqdn.provided.get('remoteBind'), { authorities: ['100.92.191.33', 'virt-agentpc.tail316328.ts.net'] }, 'the FQDN is trusted next to the addresses')
+assertTailnetAccess(withFqdn.provided, { enabled: true, mode: 'tailscale', authorities: ['100.92.191.33', 'virt-agentpc.tail316328.ts.net'] })
 assert.deepStrictEqual(withFqdnLogs.lines, [
   'dsh-tailnet: open: http://100.92.191.33:3080/?token=t',
   'dsh-tailnet: also: http://virt-agentpc.tail316328.ts.net:3080/?token=t',
@@ -614,6 +647,7 @@ assert.deepStrictEqual(withFqdnLogs.lines, [
     'dsh-tailnet: open: http://100.64.0.14:3080/?token=t',
     'dsh-tailnet: also: http://virt.tail316328.ts.net:3080/?token=t',
   ], 'the URL prints once the loader has settled')
+  assertTailnetAccess(waiting.provided, { enabled: true, mode: 'tailscale', authorities: ['100.64.0.14', 'virt.tail316328.ts.net'] })
 }
 
 // --- Portable bridge (no Tailscale interface on the machine) ---
@@ -642,6 +676,7 @@ const savedBin = process.env.DSH_REMOTE_PORTABLE_BIN
 delete process.env.DSH_REMOTE_PORTABLE_BIN
 plugin.apply(bare.ctx as never)
 assert.deepStrictEqual(bare.provided.get('remoteBind'), { authorities: [] }, 'without a bridge binary the fence stays closed')
+assertTailnetAccess(bare.provided, { enabled: false, mode: 'none', authorities: [] })
 const bareRows: unknown[] = []
 bare.emitIndex(bareRows)
 assert.deepStrictEqual(bareRows, [], 'without a bridge binary nothing is injected')
@@ -668,6 +703,7 @@ try {
   delete process.env.DSH_REMOTE_PORTABLE_HOSTNAME
 }
 assert.deepStrictEqual(bridged.provided.get('remoteBind'), { authorities: ['dsh-e2e'] }, 'the tailnet name is the fence authority')
+assertTailnetAccess(bridged.provided, { enabled: true, mode: 'portable', authorities: ['dsh-e2e'] })
 assert.deepStrictEqual(fenceCalls.at(-1), { authorities: ['dsh-e2e'], port: 3080 }, 'the portable bridge syncs its tailnet name into the plugin fence')
 const bridgedRows: unknown[] = []
 bridged.emitIndex(bridgedRows)

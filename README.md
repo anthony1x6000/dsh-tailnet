@@ -8,6 +8,8 @@ Serve [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh 
 
 Install the bundle into your `web` profile (pnpm only — no profile hand-editing). It must be a profile whose bundles include the `connection` and `webserver` rows (i.e. `web`): on a base-only profile the install fails loud.
 
+`dsh-tailnet` works standalone: Tailscale mode and the PortableTailscale bridge below need no sibling plugin, and sibling integrations are optional (see [Integrations](#integrations-optional-tailnetaccess-service)).
+
 The package is named **dsh-tailnet**. It was renamed from `dsh-remote` so it can be installed beside the SSH remote-workspaces plugin whose upstream package is also `dsh-remote` ([anthony1x6000/dsh-remote-sub](https://github.com/anthony1x6000/dsh-remote-sub)). The repository was renamed to [anthony1x6000/dsh-tailnet](https://github.com/anthony1x6000/dsh-tailnet) too (GitHub redirects the old `dsh-remote` URL); the `DSH_REMOTE_*` environment variables and the `~/.dsh/dsh-remote/tls` certificate directory keep their old names.
 
 ```sh
@@ -147,6 +149,48 @@ Note that the bridge, like the forwarder, relays to loopback: DSH sees every
 connection as coming from the local machine, per-client source addresses are
 not preserved, and the tailnet ACL is the only access gate.
 
+## Integrations (optional `tailnetAccess` service)
+
+`dsh-tailnet` is self-contained and has **no hard dependency** on its sibling
+remote plugins ([dsh-remote-sub](https://github.com/anthony1x6000/dsh-remote-sub),
+[dsh-cu](https://github.com/anthony1x6000/dsh-cu)), nor they on it. Each
+plugin installs, boots, and works alone — Tailscale mode, PortableTailscale
+bridge mode, or no tailnet at all.
+
+For siblings that can use tailnet awareness, the host plugin provides an
+optional Cordis service named `tailnetAccess` in every apply path. Read it
+without coupling (`ctx.get('tailnetAccess')`, or an optional inject) to learn
+whether this machine serves the DSH GUI over a tailnet and which authorities
+its fences trust:
+
+| Mode | When | `enabled` | `authorities` |
+|---|---|---|---|
+| `tailscale` | A Tailscale IPv4 interface was found | `true` | Same values as `remoteBind.authorities`: interface addresses plus the MagicDNS `*.ts.net` name when known |
+| `portable` | No Tailscale interface, and `DSH_REMOTE_PORTABLE_BIN` is set | `true` | `[hostname]`, the PortableTailscale tailnet name |
+| `none` | No Tailscale interface and no bridge binary | `false` | `[]` |
+
+The value is versioned, frozen, and plain JSON-safe (no launch tokens or
+credentials are ever included):
+
+```ts
+{
+  version: 1,
+  enabled: boolean,
+  mode: 'tailscale' | 'portable' | 'none',
+  authorities: readonly string[] // frozen
+}
+```
+
+```ts
+const access = ctx.get('tailnetAccess')
+if (access?.enabled) console.log(`tailnet GUI served via ${access.mode}`)
+```
+
+`remoteBind` keeps its exact existing shape `{ authorities: string[] }` for the
+`connection` row; `tailnetAccess` is purely additive. Sibling plugins must
+treat it as optional: an absent service means "no tailnet guidance", never an
+error.
+
 ## Security
 
 **Tailnet only.** The forwarders listen on the Tailscale addresses and also
@@ -175,7 +219,7 @@ dsh web --patch <path-to>/cordis.patch.yml
 |---|---|
 | `package.json` | Bundle manifest (`dsh.bundle.patch`) and the plugin entry point |
 | `cordis.patch.yml` | Bundle layer: the `connection` trust authorities plus the `remote-operator` host row |
-| `lib/index.js` | Host plugin: tailnet TCP forwarders, fence authorities, operator transport global, HTTPS bring-up |
+| `lib/index.js` | Host plugin: tailnet TCP forwarders, fence authorities, operator transport global, HTTPS bring-up; provides `remoteBind` and the optional `tailnetAccess` service |
 | `lib/relay.js` | Byte relay shared by the plain and TLS listeners |
 | `lib/tls.js` | Certificate acquisition (`files` → `tailscale cert` → self-signed) and the TLS listener |
 | `selfcheck.ts` | Verification test for the manifest, patch, announcements, tokenless rewrite, and listeners |
